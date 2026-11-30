@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>4D 高斯查看器完整版 · H3 下降镜头</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      color: #e8eeea;
+      background: #101514;
+      --surface: #171e1b;
+      --line: #303c35;
+      --muted: #b4c2ba;
+      --accent: #b8ebad;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100svh; }
+    main { width: min(100%, 1336px); padding: 22px 28px; margin: auto; }
+    header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; }
+    h1 { font-weight: 650; font-size: clamp(21px, 3vw, 30px); margin: 0; letter-spacing: -.035em; }
+    header p { color: var(--muted); margin: 5px 0 0; font-size: 13px; }
+    .camera, .playback { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    button {
+      font: inherit; font-size: 13px; color: inherit; background: #242f29;
+      border: 1px solid var(--line); border-radius: 7px; padding: 8px 13px;
+      min-height: 37px; cursor: pointer; white-space: nowrap;
+    }
+    button:hover { background: #33443a; }
+    button[aria-pressed="true"] { color: #17261a; background: var(--accent); border-color: var(--accent); }
+    button:focus-visible, input:focus-visible, canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .viewer { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; overflow: hidden; }
+    .stage {
+      --stage-height: clamp(260px, calc(100svh - 266px), 780px);
+      position: relative; display: grid; place-items: center; overflow: hidden;
+      background: #090c0b; height: var(--stage-height);
+    }
+    canvas { display: block; width: min(100%, calc(var(--stage-height) * 1.75)); height: auto; aspect-ratio: 7 / 4; cursor: grab; touch-action: none; }
+    canvas:active { cursor: grabbing; }
+    .hint, .mode {
+      position: absolute; z-index: 1; pointer-events: none; font-size: 12px; color: #e2eae5;
+      border-radius: 6px; background: #101713df; padding: 7px 10px;
+    }
+    .mode { left: 13px; top: 13px; }
+    .hint { right: 13px; bottom: 13px; }
+    .notice {
+      position: absolute; z-index: 2; inset: 0; display: grid; place-content: center; text-align: center;
+      padding: 20px; background: #101713eb; line-height: 1.6; color: #e2eae5;
+    }
+    .notice[hidden] { display: none; }
+    .transport { padding: 14px 18px 11px; }
+    .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+    .transport .row + .row { margin-top: 6px; }
+    .clock { color: var(--accent); font-size: 18px; font-variant-numeric: tabular-nums; }
+    .minor { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .step { padding: 7px 12px; }
+    #timeSlider { width: 100%; margin: 12px 0 3px; display: block; accent-color: var(--accent); cursor: ew-resize; }
+    .ticks { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    footer { color: var(--muted); font-size: 12px; margin: 13px 1px 0; line-height: 1.55; }
+    @media (max-width: 640px) {
+      main { padding: 14px 10px; }
+      header { margin-bottom: 10px; gap: 10px; }
+      .stage { --stage-height: clamp(240px, 55svh, 500px); }
+      .transport { padding: 11px; }
+      .hint { right: 7px; bottom: 7px; font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>4D 高斯查看器</h1>
+        <p>H3 下降镜头 · MoVieS 完整高斯</p>
+      </div>
+      <div class="camera" aria-label="相机设置">
+        <button id="follow" aria-pressed="true" type="button">跟随原相机</button>
+        <button id="fixed" aria-pressed="false" type="button">固定相机</button>
+        <button id="reset" type="button">复位视角</button>
+      </div>
+    </header>
+    <section class="viewer" aria-label="高斯查看器">
+      <div class="stage">
+        <canvas id="view" tabindex="0" aria-label="三维高斯视图。拖动旋转，右键拖动平移，滚轮缩放。"></canvas>
+        <span class="mode" id="viewMode">跟随原相机</span>
+        <span class="hint">拖动旋转 · 右键平移 · 滚轮缩放</span>
+        <div id="notice" class="notice" role="status">正在载入第一个时刻…</div>
+      </div>
+      <section class="transport" aria-label="时间轴">
+        <div class="row">
+          <div class="playback">
+            <button id="play" type="button">播放</button>
+            <button class="step" id="prev" type="button" aria-label="上一时刻">‹</button>
+            <button class="step" id="next" type="button" aria-label="下一时刻">›</button>
+            <output id="timeValue" class="clock" for="timeSlider">0.00 秒</output>
+          </div>
+          <span id="stats" class="minor"></span>
+          <button id="resolution" type="button" aria-pressed="false" title="将渲染分辨率从 392×224 提高到 784×448">2× 渲染</button>
+        </div>
+        <input id="timeSlider" type="range" min="0" max="24" step="1" value="0" aria-label="重建时刻">
+        <div id="ticks" class="ticks"></div>
+      </section>
+    </section>
+    <footer>25 个重建时刻，每个时刻包含服务器渲染所用的全部高斯。保持 HTML 与 frames 文件夹在同一目录。</footer>
+  </main>
+  <script id="scene" type="application/json">{"width": 392, "height": 224, "frames": [{"time": 0.0, "count": 749337, "camera": [[1.0, 6.639311322942376e-11, 0.0, -2.4920154828578234e-10], [6.45741238258779e-11, 1.0, 0.0, -3.115019353572279e-11], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]], "view": [[1.0, -6.639311322942376e-11, 0.0, 2.4920154828578234e-10], [-6.45741238258779e-11, 1.0, 0.0, 3.115019353572279e-11], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]], "intrinsics": [0.796875, 1.1796875, 0.5, 0.5], "focus": 0.7917745113372803, "file": "frame_00.js", "sha256": "93338a00afba8838d62c9b036994d87d6462b171a2b6bce83ad22ee905726dcc"}, {"time": 0.5, "count": 791620, "camera": [[1.0, -0.00823974609375, 0.0196533203125, -0.00433349609375], [0.00946044921875, 1.0, -0.061279296875, -0.008544921875], [-0.0191650390625, 0.0615234375, 0.99609375, 0.056396484375], [0.0, 0.0, 0.0, 1.0]], "view": [[0.999544084072113, 0.009413687512278557, -0.0191422700881958, 0.005491516552865505], [-0.008246435783803463, 0.9961516857147217, 0.06144556775689125, 0.005010988563299179], [0.019740762189030647, -0.061345893889665604, 0.9997580647468567, -0.056821491569280624], [0.0, 0.0, 0.0, 1.0]], "intrinsics": [0.7578125, 1.1171875, 0.5, 0.5], "focus": 0.7355622053146362, "file": "frame_01.js", "sha256": "a7366a62a75bfd9ce8da61c27ba13a42803553b78214bf0a9426672271ca17c2"}, {"time": 1.0, "count": 739435, "camera": [[1.0, -0.01416015625, 0.02685546875, 0.00054931640625], [0.0174560546875, 0.9921875, -0.1279296875, -0.0125732421875], [-0.0247802734375, 0.12890625, 0.9921875, 0.1103515625], [0.0, 0.0, 0.0, 1.0]], "view": [[0.9990806579589844, 0.0174790658056736, -0.024788346141576767, 0.00240638991817832], [-0.014123445376753807, 0.9910215139389038, 0.12816162407398224, -0.0016747238114476204], [0.026787368580698967, -0.12831822037696838, 0.9906039834022522, -0.1109427884221077], [0.0, 0.0, 0.0, 1.0]], "intrinsics": [0.7578125, 1.1171875, 0.5, 0.5], "focus": 0.6843199133872986, "file": "frame_02.js", "sha256": "e51d5c767fc2914046f57b5d08f0e74cfde79ff61da0fa0730eb8c3d85ca004a"}, {"time": 1.5416666666666667, "count": 767801, "camera": [[1.0, -0.026123046875, 0.0341796875, 0.005615234375], [0.03369140625, 0.96875, -0.2412109375, 0.006805419921875], [-0.02685546875, 0.2421875, 0.96875, 0.1767578125], [-9.313225746154785e-10, 6.548361852765083e-09, 3.771856427192688e-08, 1.0]], "view": [[0.9981461763381958, 0.033626750111579895, -0.02684406004846096, -0.001088771503418684], [-0.02619355544447899, 0.9708850383758545, 0.24266670644283295, -0.04935343563556671], [0.034218769520521164, -0.2417890429496765, 0.9708471894264221, -0.1701515018939972], [-1.8956197722630463e-10, 2.7935467272754977e-09, -3.823303273975398e-08, 1.0]], "intrinsics": [0.76171875, 1.125, 0.5, 0.5], "focus": 0.6393635869026184, "file": "frame_03.js", "sha256": "20aaaea814cbda872a4937cf2ad80224e2d808b159d63a76f89ec53696b9139a"}, {"time": 2.0416666666666665, "count": 747415, "camera": [[1.0, -0.036376953125, 0.04833984375, 0.00775146484375], [0.05029296875, 0.9453125, -0.328125, 0.002899169921875], [-0.03369140625, 0.330078125, 0.9453125, 0.251953125], [7.821654435247183e-11, 2.7066562324762344e-09, -4.656612873077393e-10, 1.0]], "view": [[0.9963510632514954, 0.05006355792284012, -0.03357233852148056, 0.0005903327837586403], [-0.0362846776843071, 0.9416753053665161, 0.3287179470062256, -0.08527033776044846], [0.048180095851421356, -0.32702380418777466, 0.9418751001358032, -0.23673374950885773], [4.2714620035466666e-11, -2.704989565671667e-09, -4.485058435754752e-10, 1.0]], "intrinsics": [0.76953125, 1.140625, 0.5, 0.5], "focus": 0.5898135900497437, "file": "frame_04.js", "sha256": "2ed35dd818e3eec5dca81d3ef8fb9e93b08a3ebd713df4f034809895c0339aa4"}, {"time": 2.5416666666666665, "count": 720241, "camera": [[0.99609375, -0.048828125, 0.0703125, 0.007537841796875], [0.07421875, 0.90234375, -0.419921875, -0.0036773681640625], [-0.042724609375, 0.423828125, 0.90625, 0.33203125], [3.725290298461914e-09, 0.0, 6.51925802230835e-09, 1.0]], "view": [[0.9965560436248779, 0.07411280274391174, -0.042977940291166306, 0.007030677516013384], [-0.0493609756231308, 0.9064710736274719, 0.4238540530204773, -0.13702727854251862], [0.07006679475307465, -0.4204375147819519, 0.9031972289085388, -0.3019639551639557], [-4.169244061102972e-09, 2.4648489915790606e-09, -5.7280704623963175e-09, 1.0]], "intrinsics": [0.7734375, 1.1484375, 0.5, 0.5], "focus": 0.5450389385223389, "file": "frame_05.js", "sha256": "1c4870e230fa5e43610187fc0175c419cfc7d50f5a8c23cd56fdd2ede982456f"}, {"time": 3.0416666666666665, "count": 764491, "camera": [[0.9921875, -0.056884765625, 0.09716796875, 0.00433349609375], [0.0986328125, 0.85546875, -0.51171875, -0.028076171875], [-0.053955078125, 0.515625, 0.85546875, 0.419921875], [3.725290298461914e-09, 0.0, -6.490154191851616e-09, 1.0]], "view": [[0.9951255321502686, 0.09871020913124084, -0.05398498475551605, 0.02112850733101368], [-0.05673575773835182, 0.8535510897636414, 0.5170158743858337, -0.19289596378803253], [0.09696023166179657, -0.5082434415817261, 0.8539187908172607, -0.37326887249946594], [-3.0778446458157305e-09, -3.66630237280674e-09, 5.743174380512528e-09, 1.0]], "intrinsics": [0.76953125, 1.140625, 0.5, 0.5], "focus": 0.49926310777664185, "file": "frame_06.js", "sha256": "e7afa1999b946615ddda4499f08353e3236a607972a5e0a3800d9612344e405f"}, {"time": 3.5416666666666665, "count": 728556, "camera": [[0.9921875, -0.06005859375, 0.1259765625, 0.00958251953125], [0.12451171875, 0.78515625, -0.60546875, -0.062255859375], [-0.062255859375, 0.6171875, 0.78515625, 0.5078125], [-3.725290298461914e-09, 0.0, 7.916241884231567e-09, 1.0]], "view": [[0.9883111119270325, 0.12467355281114578, -0.06243101507425308, 0.029994402080774307], [-0.059955134987831116, 0.7853972911834717, 0.6152742505073547, -0.2629738748073578], [0.1254931390285492, -0.6074914336204529, 0.7850331664085388, -0.43767213821411133], [2.688312017440353e-09, 5.273494085855646e-09, -6.447085532101937e-09, 1.0]], "intrinsics": [0.76171875, 1.1328125, 0.5, 0.5], "focus": 0.45050346851348877, "file": "frame_07.js", "sha256": "1d846845d24515cdae9848de6c562a86c4af7c70b9b22950bfca6a957363049b"}, {"time": 4.083333333333333, "count": 791732, "camera": [[0.984375, -0.061279296875, 0.1669921875, 0.0189208984375], [0.1640625, 0.6796875, -0.71484375, -0.0947265625], [-0.0703125, 0.73046875, 0.6796875, 0.5859375], [-1.862645149230957e-09, 2.9802322387695312e-08, 1.7113052308559418e-08, 1.0]], "view": [[0.983639121055603, 0.1635490506887436, -0.0696614682674408, 0.03769836947321892], [-0.06121721863746643, 0.6804582476615906, 0.7306947708129883, -0.36252570152282715], [0.16754668951034546, -0.7143782377243042, 0.6787710785865784, -0.468558132648468], [7.893505848954874e-10, -7.749410002588775e-09, -3.352199939854472e-08, 1.0]], "intrinsics": [0.76953125, 1.1328125, 0.5, 0.5], "focus": 0.42402908205986023, "file": "frame_08.js", "sha256": "6b325ce7ae35cf9a7a6f0b9c5adecd51cc0db9df071a40aa5c4300bb621af733"}, {"time": 4.583333333333333, "count": 799731, "camera": [[0.9765625, -0.052734375, 0.2001953125, 0.034423828125], [0.1943359375, 0.57421875, -0.796875, -0.13671875], [-0.0732421875, 0.81640625, 0.57421875, 0.6484375], [0.0, 0.0, 4.132743924856186e-09, 1.0]], "view": [[0.9799932837486267, 0.19366097450256348, -0.07291030883789062, 0.04001975059509277], [-0.05320977419614792, 0.5752426385879517, 0.8168469667434692, -0.44919607043266296], [0.2006511241197586, -0.7931602597236633, 0.570829451084137, -0.48549431562423706], [-8.292397879472446e-10, 3.2779281511352565e-09, -2.359092032833132e-09, 1.0]], "intrinsics": [0.7734375, 1.1328125, 0.5, 0.5], "focus": 0.3999917507171631, "file": "frame_09.js", "sha256": "94ee24adcf1896562f74e78ae23dbbc86644c12b7b6684932dca8cd615c9f725"}, {"time": 5.083333333333333, "count": 811107, "camera": [[0.97265625, -0.046875, 0.2255859375, 0.045654296875], [0.22265625, 0.44140625, -0.8671875, -0.1748046875], [-0.058837890625, 0.89453125, 0.44140625, 0.70703125], [-9.313225746154785e-10, 0.0, -5.1513779908418655e-09, 1.0]], "view": [[0.9734554290771484, 0.22314698994159698, -0.05910107120871544, 0.036351025104522705], [-0.04739907756447792, 0.4439273178577423, 0.8963642716407776, -0.5539929866790771], [0.22581471502780914, -0.8698956370353699, 0.4410828948020935, -0.47423064708709717], [2.069857840680811e-09, -4.273339460070247e-09, 2.2171424696182385e-09, 1.0]], "intrinsics": [0.796875, 1.140625, 0.5, 0.5], "focus": 0.3759380578994751, "file": "frame_10.js", "sha256": "f42343413e7ea50bfba89630ad37c0b7f961826a6e3fe75e71da82aa3491d1b3"}, {"time": 5.583333333333333, "count": 951509, "camera": [[0.96484375, -0.024169921875, 0.259765625, 0.064453125], [0.25390625, 0.318359375, -0.9140625, -0.24609375], [-0.060302734375, 0.94921875, 0.314453125, 0.73828125], [-9.313225746154785e-10, 0.0, -4.976755008101463e-09, 1.0]], "view": [[0.9658969640731812, 0.2536868751049042, -0.06048967316746712, 0.04483407735824585], [-0.0246737040579319, 0.31845033168792725, 0.9460643529891968, -0.618502676486969], [0.2597110867500305, -0.9126352071762085, 0.31270259618759155, -0.47219550609588623], [2.1920800730157453e-09, -4.305697576256762e-09, 1.4999088637779323e-09, 1.0]], "intrinsics": [0.78125, 1.1015625, 0.5, 0.5], "focus": 0.3633752763271332, "file": "frame_11.js", "sha256": "074b02c531029d371ce3db02b54a3434f5081a3dd92bebbb20937f2ffcd6719d"}, {"time": 6.083333333333333, "count": 893030, "camera": [[0.96484375, -0.0036468505859375, 0.255859375, 0.09423828125], [0.251953125, 0.20703125, -0.9453125, -0.26953125], [-0.0498046875, 0.9765625, 0.201171875, 0.78515625], [-5.820766091346741e-10, 0.0, 1.5133991837501526e-09, 1.0]], "view": [[0.9682024121284485, 0.2514786124229431, -0.04969783127307892, 0.015560179948806763], [-0.0036175837740302086, 0.2075706422328949, 0.9799814820289612, -0.7131508588790894], [0.2572616636753082, -0.9453652501106262, 0.20137813687324524, -0.43716269731521606], [1.742283400885114e-10, 1.5770946770743421e-09, -3.3369346175149417e-10, 1.0]], "intrinsics": [0.8046875, 1.1015625, 0.5, 0.5], "focus": 0.381790429353714, "file": "frame_12.js", "sha256": "2ebd615dd081611734500d2342e086cbd3eb681f96be6e17f97d8f6b361b4743"}, {"time": 6.625, "count": 997140, "camera": [[0.96484375, -0.011962890625, 0.26171875, 0.11279296875], [0.26171875, 0.1552734375, -0.953125, -0.310546875], [-0.0294189453125, 0.98828125, 0.1533203125, 0.82421875], [-4.656612873077393e-10, 0.0, 5.129550117999315e-10, 1.0]], "view": [[0.9649480581283569, 0.2602663040161133, -0.029211195185780525, -0.003938049077987671], [-0.012076678685843945, 0.1554984301328659, 0.9872804284095764, -0.7640833258628845], [0.2629978358745575, -0.9523814916610718, 0.15281657874584198, -0.4513776898384094], [3.144328963866627e-10, 6.097247706726705e-10, -9.199054712416554e-11, 1.0]], "intrinsics": [0.79296875, 1.1015625, 0.5, 0.5], "focus": 0.21580907702445984, "file": "frame_13.js", "sha256": "50673a40e7ad16a1a4df38c32fe5af1704d03ba2b98ff7058abfd4575e194705"}, {"time": 7.125, "count": 989327, "camera": [[0.95703125, 0.01397705078125, 0.28515625, 0.12060546875], [0.279296875, 0.146484375, -0.94921875, -0.34765625], [-0.054931640625, 0.98828125, 0.13671875, 0.83203125], [0.0, 1.4901161193847656e-08, 1.964508555829525e-09, 1.0]], "view": [[0.9598956108093262, 0.28042173385620117, -0.05514008179306984, 0.02759997546672821], [0.013982856646180153, 0.146779403090477, 0.9899041056632996, -0.7742887735366821], [0.2845962643623352, -0.9483359456062317, 0.13653863966464996, -0.47762319445610046], [-7.67452601468932e-10, -3.2416958006820096e-10, -1.5018951415868287e-08, 1.0]], "intrinsics": [0.7890625, 1.0859375, 0.5, 0.5], "focus": 0.25336921215057373, "file": "frame_14.js", "sha256": "1ce7a89637baca314a4c154c7bbae2a4effb29d95c0e93597dfc9e4599a4f906"}, {"time": 7.625, "count": 1019801, "camera": [[0.96484375, 0.00168609619140625, 0.2578125, 0.1162109375], [0.255859375, 0.1318359375, -0.95703125, -0.3125], [-0.03564453125, 0.9921875, 0.126953125, 0.84765625], [1.382431946694851e-10, -1.4901161193847656e-08, -1.5497789718210697e-09, 1.0]], "view": [[0.9672752618789673, 0.2558445334434509, -0.035638850182294846, -0.002247057855129242], [0.0016324409516528249, 0.13181361556053162, 0.9903566241264343, -0.7984799146652222], [0.2588229775428772, -0.9583407640457153, 0.12689875066280365, -0.4371260702610016], [2.917244223965554e-10, 4.4359077522315715e-10, 1.495905443960055e-08, 1.0]], "intrinsics": [0.81640625, 1.109375, 0.5, 0.5], "focus": 0.17761071026325226, "file": "frame_15.js", "sha256": "f4a439041bdee6dcb7d04c6ecc12d00ea175c669bc46bec2c2ed6b0e420ec10a"}, {"time": 8.125, "count": 1020741, "camera": [[0.95703125, -0.0069580078125, 0.2890625, 0.1318359375], [0.287109375, 0.095703125, -0.953125, -0.357421875], [-0.0208740234375, 0.99609375, 0.09326171875, 0.84375], [3.4924596548080444e-10, -1.4901161193847656e-08, -7.275957614183426e-10, 1.0]], "view": [[0.9579030275344849, 0.288454532623291, -0.02102302387356758, -0.005447909235954285], [-0.006877712439745665, 0.0952460989356041, 0.9947224855422974, -0.8043473362922668], [0.2878580391407013, -0.9527256488800049, 0.09354715794324875, -0.4574054479598999], [-2.2758536721845246e-10, 6.253367268449495e-10, 1.4897926448043108e-08, 1.0]], "intrinsics": [0.8046875, 1.0859375, 0.5, 0.5], "focus": 0.22451865673065186, "file": "frame_16.js", "sha256": "3ad8a8d77a7e6ea9b971c27f7094b32d8feac5fd2fc4a773bf3e701eba30077e"}, {"time": 8.666666666666666, "count": 988655, "camera": [[0.96875, -0.00445556640625, 0.2431640625, 0.15234375], [0.2431640625, 0.07421875, -0.96875, -0.34765625], [-0.013671875, 0.99609375, 0.07275390625, 0.86328125], [-1.1641532182693481e-10, 1.4901161193847656e-08, 7.8580342233181e-10, 1.0]], "view": [[0.9711366295814514, 0.24273110926151276, -0.013741915114223957, -0.051696471869945526], [-0.004450041800737381, 0.07386351376771927, 0.9983981251716614, -0.835541307926178], [0.24342221021652222, -0.965671718120575, 0.07304085791110992, -0.43586045503616333], [-1.1916031529557447e-11, -3.135663950715184e-10, -1.4936286873989957e-08, 1.0]], "intrinsics": [0.86328125, 1.1640625, 0.5, 0.5], "focus": 0.12121771275997162, "file": "frame_17.js", "sha256": "3c7fdd52bb7c4e2e39654bfda14ec06f12a051b41b0640dad84b699500619050"}, {"time": 9.166666666666666, "count": 1000793, "camera": [[0.96875, -0.0076904296875, 0.25390625, 0.1396484375], [0.25390625, 0.05908203125, -0.96484375, -0.349609375], [-0.007476806640625, 1.0, 0.05908203125, 0.859375], [0.0, 0.0, -2.9467628337442875e-10, 1.0]], "view": [[0.9657130837440491, 0.2536720335483551, -0.007560710422694683, -0.03967671096324921], [-0.007766266819089651, 0.05897404998540878, 0.9964559674263, -0.8346269130706787], [0.2536594569683075, -0.9660702347755432, 0.05902813747525215, -0.4238976538181305], [7.47474304674256e-11, -2.846779756371376e-10, 1.7394191989539287e-11, 1.0]], "intrinsics": [0.86328125, 1.1640625, 0.5, 0.5], "focus": 0.190090149641037, "file": "frame_18.js", "sha256": "196c97f71ed5864ddba3a9e33949d0075f6665d9596fc1a791ed8946597d5ffc"}, {"time": 9.666666666666666, "count": 927226, "camera": [[0.9609375, 0.01141357421875, 0.279296875, 0.146484375], [0.27734375, 0.0576171875, -0.95703125, -0.3671875], [-0.0269775390625, 1.0, 0.05224609375, 0.87890625], [0.0, 0.0, 1.8462742445990443e-10, 1.0]], "view": [[0.9594997763633728, 0.27854329347610474, -0.027000203728675842, -0.01454344391822815], [0.01132182776927948, 0.057707395404577255, 0.9965458512306213, -0.8563393950462341], [0.2787407636642456, -0.9607030749320984, 0.052171580493450165, -0.4394432604312897], [-5.1463187877853755e-11, 1.7737214474955465e-10, -9.632304502626976e-12, 1.0]], "intrinsics": [0.87109375, 1.15625, 0.5, 0.5], "focus": 0.04694280028343201, "file": "frame_19.js", "sha256": "c8646170b9de21e52c31940408807e44ae1a21a1e3eeb1ce1700468b611c1a84"}, {"time": 10.166666666666666, "count": 977554, "camera": [[0.96875, 0.005218505859375, 0.244140625, 0.1552734375], [0.244140625, 0.04345703125, -0.96875, -0.3515625], [-0.0157470703125, 1.0, 0.041015625, 0.87109375], [-5.820766091346741e-11, 0.0, 5.7980287238024175e-11, 1.0]], "view": [[0.970530092716217, 0.2439260184764862, -0.015665017068386078, -0.051296621561050415], [0.005241381004452705, 0.04357828199863434, 0.9980788230895996, -0.8549135327339172], [0.2448243796825409, -0.9688299298286438, 0.040824852883815765, -0.4141812324523926], [4.229730107829788e-11, 7.03713962102448e-11, -3.2788604730632498e-12, 1.0]], "intrinsics": [0.87890625, 1.171875, 0.5, 0.5], "focus": 0.09442318975925446, "file": "frame_20.js", "sha256": "6cfe48ae6c8cac8b7dfbd0303543a753348d7f3f3dfe24186608144c832decd7"}, {"time": 10.666666666666666, "count": 992600, "camera": [[0.96875, -0.00848388671875, 0.251953125, 0.1435546875], [0.251953125, 0.0703125, -0.96484375, -0.345703125], [-0.0096435546875, 0.99609375, 0.0703125, 0.8671875], [1.1641532182693481e-10, 0.0, -6.984919309616089e-10, 1.0]], "view": [[0.9666903018951416, 0.25174033641815186, -0.009536453522741795, -0.04347560554742813], [-0.008416779339313507, 0.07059401273727417, 0.9988667964935303, -0.8405919671058655], [0.25182196497917175, -0.9655548334121704, 0.07030162215232849, -0.43091022968292236], [6.335804797474864e-11, -7.037387339536849e-10, 5.0215307606515935e-11, 1.0]], "intrinsics": [0.8828125, 1.1640625, 0.5, 0.5], "focus": 0.10871386528015137, "file": "frame_21.js", "sha256": "84a454c5bf684f35fdd88046aed88ba33ec998106a0ccd400fd41b2b34992bb7"}, {"time": 11.208333333333334, "count": 938571, "camera": [[0.97265625, -0.01025390625, 0.236328125, 0.1455078125], [0.236328125, 0.0791015625, -0.96875, -0.34765625], [-0.0087890625, 0.99609375, 0.0791015625, 0.87109375], [0.0, 1.4901161193847656e-08, 6.875779945403337e-10, 1.0]], "view": [[0.9706720113754272, 0.23608209192752838, -0.008755483664572239, -0.051538094878196716], [-0.010173746384680271, 0.07897091656923294, 0.9975456595420837, -0.8400206565856934], [0.2359662801027298, -0.9682172536849976, 0.07931691408157349, -0.4400341808795929], [-1.0644582437713268e-11, -5.110335488112128e-10, -1.491912549056451e-08, 1.0]], "intrinsics": [0.8828125, 1.171875, 0.5, 0.5], "focus": 0.0842333436012268, "file": "frame_22.js", "sha256": "507a6b154a32605c70104949064c76f4e01a6fe033a3f8a0618116a811963783"}, {"time": 11.708333333333334, "count": 940991, "camera": [[0.96875, -0.0021209716796875, 0.2421875, 0.14453125], [0.2412109375, 0.08544921875, -0.96484375, -0.34765625], [-0.0185546875, 0.99609375, 0.08349609375, 0.87109375], [-1.1641532182693481e-10, -1.4901161193847656e-08, -5.820766091346741e-10, 1.0]], "view": [[0.9715791940689087, 0.24225875735282898, -0.018713228404521942, -0.0398997887969017], [-0.0022455835714936256, 0.08567771315574646, 0.9965670108795166, -0.8379923701286316], [0.2426958978176117, -0.9682847261428833, 0.08358040452003479, -0.4445137679576874], [2.2091251050682104e-10, 7.412840896670048e-10, 1.4896476940862158e-08, 1.0]], "intrinsics": [0.8828125, 1.1640625, 0.5, 0.5], "focus": 0.09776389598846436, "file": "frame_23.js", "sha256": "c14e309447c3cb26bdbfb275b134c60fb1b1943650dd6c510d57900ee977baaa"}, {"time": 12.208333333333334, "count": 876024, "camera": [[0.97265625, -0.000759124755859375, 0.232421875, 0.14453125], [0.232421875, 0.0810546875, -0.96875, -0.3515625], [-0.0181884765625, 0.99609375, 0.0791015625, 0.875], [0.0, 0.0, 9.640643838793039e-11, 1.0]], "view": [[0.9723804593086243, 0.23181316256523132, -0.018122173845767975, -0.043185651302337646], [-0.0007656373200006783, 0.08124984800815582, 0.9973094463348389, -0.8439707159996033], [0.23322883248329163, -0.9698435068130493, 0.07909638434648514, -0.44387879967689514], [-2.2484760581198415e-11, 9.349915980338963e-11, -7.625400311184194e-12, 1.0]], "intrinsics": [0.87890625, 1.1640625, 0.5, 0.5], "focus": 0.1030626893043518, "file": "frame_24.js", "sha256": "e161112c322124077dc4641970bfcb99500249c7fb1c69ac854ebfdde3fad2fd"}], "opacity_threshold": 0.001}</script>
+  <script>
+    "use strict";
+    const el = (id) => document.getElementById(id);
+    const canvas = el("view");
+    const notice = el("notice");
+    const slider = el("timeSlider");
+    const scene = JSON.parse(el("scene").textContent);
+    const frames = scene.frames;
+    const groupDigits = new Intl.NumberFormat("zh-CN");
+    const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const add = (a,b) => a.map((x,i) => x+b[i]);
+    const subtract = (a,b) => a.map((x,i) => x-b[i]);
+    const scale = (a,s) => a.map((x) => x*s);
+    const cross = (a,b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+    const unit = (a) => scale(a,1/Math.hypot(...a));
+    function rotate(vector, axis, angle) {
+      const cos = Math.cos(angle), sin = Math.sin(angle);
+      return add(add(scale(vector,cos),scale(cross(axis,vector),sin)),scale(axis,dot(axis,vector)*(1-cos)));
+    }
+    function original(index) {
+      const f=frames[index], m=f.camera;
+      const col=(j) => [m[0][j],m[1][j],m[2][j]];
+      const eye=col(3), right=unit(col(0)), forward=unit(col(2));
+      return {eye,right,forward,down:unit(cross(forward,right)), view:f.view,
+              intrinsics:f.intrinsics, distance:f.focus, pivot:add(eye,scale(forward,f.focus))};
+    }
+
+    const gl=canvas.getContext("webgl2",{alpha:false,antialias:false,powerPreference:"high-performance"});
+    const vertex=`#version 300 es
+      precision highp float;
+      precision highp int;
+      uniform highp sampler2D uData;
+      uniform vec4 uView[3];
+      uniform vec2 uSize, uFocal, uCenter;
+      uniform float uMinVariance;
+      in uint index;
+      out vec2 delta;
+      flat out vec3 conic;
+      flat out vec4 rgba;
+      vec4 read(int i) { return texelFetch(uData, ivec2(i % 2048, i / 2048), 0); }
+      float quadratic(vec3 a, vec3 b, vec4 c, vec2 d) {
+        return dot(a,mat3(c.x,c.y,c.z,c.y,c.w,d.x,c.z,d.x,d.y)*b);
+      }
+      void main(){
+        int id=int(index)*4;
+        vec4 p=read(id);
+        vec4 world=vec4(p.xyz,1.);
+        vec3 q=vec3(dot(world,uView[0]),dot(world,uView[1]),dot(world,uView[2]));
+        if(q.z<.001 || q.z>100. || p.w<1./255.) {gl_Position=vec4(2.,2.,0.,1.);return;}
+        float iz=1./q.z;
+        vec2 center=uCenter+q.xy*iz*uFocal;
+        vec2 margin=.3*.5*uSize/uFocal;
+        vec2 safe=clamp(q.xy*iz,-uCenter/uFocal-margin,(uSize-uCenter)/uFocal+margin);
+        vec3 jx=uFocal.x*iz*(uView[0].xyz-safe.x*uView[2].xyz);
+        vec3 jy=uFocal.y*iz*(uView[1].xyz-safe.y*uView[2].xyz);
+        vec4 a=read(id+1); vec2 b=read(id+2).xy;
+        float xx=max(quadratic(jx,jx,a,b),0.)+uMinVariance;
+        float yy=max(quadratic(jy,jy,a,b),0.)+uMinVariance;
+        float xy=quadratic(jx,jy,a,b);
+        float determinant=xx*yy-xy*xy;
+        if(determinant<=0.) {gl_Position=vec4(2.,2.,0.,1.);return;}
+        conic=vec3(yy,-xy,xx)/determinant;
+        vec2 corner=vec2((gl_VertexID & 1)==0 ? -1. : 1., (gl_VertexID & 2)==0 ? -1. : 1.);
+        float extent=min(3.33,sqrt(2.*log(p.w*255.)));
+        delta=corner*ceil(extent*sqrt(vec2(xx,yy)));
+        vec2 ndc=(center+delta)/uSize*2.-1.;
+        gl_Position=vec4(ndc.x,-ndc.y,0.,1.);
+        rgba=vec4(read(id+3).rgb,p.w);
+      }`;
+    const fragment=`#version 300 es
+      precision highp float;
+      in vec2 delta;
+      flat in vec3 conic;
+      flat in vec4 rgba;
+      out vec4 color;
+      void main() {
+        float power=.5*(conic.x*delta.x*delta.x+conic.z*delta.y*delta.y)+conic.y*delta.x*delta.y;
+        float opacity=min(.999,rgba.a*exp(-power));
+        if(power<0. || opacity<1./255.) discard;
+        color=vec4(rgba.rgb,opacity);
+      }`;
+    function compile(type,text) {
+      const item=gl.createShader(type);
+      gl.shaderSource(item,text); gl.compileShader(item);
+      if (!gl.getShaderParameter(item,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(item));
+      return item;
+    }
+    const textureWidth=2048;
+    let program, texture, orderBuffer, uniforms, framebuffer, colorBuffer;
+    function startGL() {
+      if (!gl) throw new Error("此浏览器没有启用 WebGL 2。请用 Chrome 或 Edge 打开。");
+      if (!window.DecompressionStream) throw new Error("请用较新版本的 Chrome、Edge 或 Firefox 打开。");
+      program=gl.createProgram();
+      for (const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+        gl.attachShader(program,compile(type,source));
+      }
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+      gl.useProgram(program);
+      const vao=gl.createVertexArray(); gl.bindVertexArray(vao);
+      orderBuffer=gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER,orderBuffer);
+      const attribute=gl.getAttribLocation(program,"index");
+      gl.enableVertexAttribArray(attribute);
+      gl.vertexAttribIPointer(attribute,1,gl.UNSIGNED_INT,0,0);
+      gl.vertexAttribDivisor(attribute,1);
+      texture=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,texture);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      uniforms=Object.fromEntries(["uData","uView[0]","uSize","uFocal","uCenter","uMinVariance"]
+        .map((name)=>[name,gl.getUniformLocation(program,name)]));
+      gl.uniform1i(uniforms.uData,0);
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.DITHER);
+      gl.clearColor(0,0,0,1);
+      if (gl.getExtension("EXT_color_buffer_float")) {
+        framebuffer=gl.createFramebuffer();
+        colorBuffer=gl.createRenderbuffer();
+      }
+    }
+
+    const receivers=new Map();
+    window.acceptFrame=(index,content)=>receivers.get(index)?.(content);
+    function readFrameFile(index) {
+      return new Promise((resolve,reject)=>{
+        const script=document.createElement("script");
+        const cleanup=()=>{receivers.delete(index);script.remove();};
+        receivers.set(index,content=>{cleanup();resolve(content);});
+        script.onerror=()=>{
+          cleanup();
+          reject(new Error("找不到数据文件。请解压整个压缩包，再打开 HTML。"));
+        };
+        script.onload=()=>{
+          if (!receivers.has(index)) return;
+          cleanup();
+          reject(new Error("高斯数据文件不完整。"));
+        };
+        script.src="frames/"+frames[index].file;
+        document.head.append(script);
+      });
+    }
+
+    const cache=new Map();
+    async function decode(index) {
+      if (cache.has(index)) {
+        const cached=cache.get(index);
+        cache.delete(index);
+        cache.set(index,cached);
+        return cached;
+      }
+      const {count}=frames[index];
+      const encoded=await readFrameFile(index);
+      let compressed;
+      if (Uint8Array.fromBase64) {
+        compressed=Uint8Array.fromBase64(encoded);
+      } else {
+        const bytes=atob(encoded);
+        compressed=new Uint8Array(bytes.length);
+        for (let i=0;i<bytes.length;i++) compressed[i]=bytes.charCodeAt(i);
+      }
+      const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
+      const buffer=await new Response(stream).arrayBuffer();
+      if (buffer.byteLength!==count*56) throw new Error("高斯数据长度不正确。");
+      const source=new Float32Array(buffer);
+      const texHeight=Math.ceil(count*4/textureWidth);
+      const values=new Float32Array(texHeight*textureWidth*4);
+      for (let i=0;i<count;i++) {
+        const j=i*16, s=i*14;
+        values[j]=source[s]; values[j+1]=source[s+1]; values[j+2]=source[s+2]; values[j+3]=source[s+3];
+        const sx2=source[s+4]**2, sy2=source[s+5]**2, sz2=source[s+6]**2;
+        const length=Math.sqrt(source[s+7]**2+source[s+8]**2+source[s+9]**2+source[s+10]**2);
+        const w=source[s+7]/length, x=source[s+8]/length, y=source[s+9]/length, z=source[s+10]/length;
+        const r00=1-2*(y*y+z*z), r01=2*(x*y-w*z), r02=2*(x*z+w*y);
+        const r10=2*(x*y+w*z), r11=1-2*(x*x+z*z), r12=2*(y*z-w*x);
+        const r20=2*(x*z-w*y), r21=2*(y*z+w*x), r22=1-2*(x*x+y*y);
+        values[j+4]=r00*r00*sx2+r01*r01*sy2+r02*r02*sz2;
+        values[j+5]=r00*r10*sx2+r01*r11*sy2+r02*r12*sz2;
+        values[j+6]=r00*r20*sx2+r01*r21*sy2+r02*r22*sz2;
+        values[j+7]=r10*r10*sx2+r11*r11*sy2+r12*r12*sz2;
+        values[j+8]=r10*r20*sx2+r11*r21*sy2+r12*r22*sz2;
+        values[j+9]=r20*r20*sx2+r21*r21*sy2+r22*r22*sz2;
+        values[j+12]=source[s+11]; values[j+13]=source[s+12]; values[j+14]=source[s+13];
+      }
+      const picture={count,texHeight,values};
+      if (cache.size===2) cache.delete(cache.keys().next().value);
+      cache.set(index,picture);
+      return picture;
+    }
+
+    const buckets=65536, low=new Uint32Array(buckets), high=new Uint32Array(buckets);
+    const maxCount=Math.max(...frames.map(f=>f.count));
+    const key=new Uint32Array(maxCount), order=new Uint32Array(maxCount), intermediate=new Uint32Array(maxCount);
+    const indices=new Uint32Array(maxCount);
+    const floatDepth=new Float32Array(1), depthBits=new Uint32Array(floatDepth.buffer);
+    let selected=0, shown=-1, loading=false, data=null, camera=original(0), follows=true;
+    let timer=null, drag=null, redraw=false, resolution=1, bufferWidth=0, bufferHeight=0;
+    function toOffsets(histogram) {
+      let sum=0;
+      for (let i=0;i<histogram.length;i++) {
+        const count=histogram[i];
+        histogram[i]=sum;
+        sum+=count;
+      }
+    }
+    function sortSplatOrder([x,y,z,translation]) {
+      const values=data.values;
+      low.fill(0); high.fill(0);
+      let visible=0;
+      // Reverse source order for tied depths, matching back-to-front compositing.
+      for (let i=data.count-1;i>=0;i--) {
+        const j=i*16;
+        if (values[j+3]<1/255) continue;
+        const depth=values[j]*x+values[j+1]*y+values[j+2]*z+translation;
+        if (depth<.001 || depth>100 || !Number.isFinite(depth)) continue;
+        floatDepth[0]=depth;
+        const reverse=(~depthBits[0])>>>0;
+        key[i]=reverse;
+        low[reverse&65535]++;
+        high[reverse>>>16]++;
+        indices[visible++]=i;
+      }
+      toOffsets(low); toOffsets(high);
+      for (let i=0;i<visible;i++) {
+        const item=indices[i];
+        intermediate[low[key[item]&65535]++]=item;
+      }
+      for (let i=0;i<visible;i++) {
+        const item=intermediate[i];
+        order[high[key[item]>>>16]++]=item;
+      }
+      return order.subarray(0,visible);
+    }
+    function draw() {
+      redraw=false;
+      if (!data) return;
+      const width=scene.width*resolution, height=scene.height*resolution;
+      if (canvas.width!==width || canvas.height!==height) {canvas.width=width; canvas.height=height;}
+      if (framebuffer) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+        if (bufferWidth!==width || bufferHeight!==height) {
+          gl.bindRenderbuffer(gl.RENDERBUFFER,colorBuffer);
+          gl.renderbufferStorage(gl.RENDERBUFFER,gl.RGBA16F,width,height);
+          gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.RENDERBUFFER,colorBuffer);
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+            framebuffer=null;
+          }
+          bufferWidth=width; bufferHeight=height;
+        }
+      }
+      gl.viewport(0,0,width,height); gl.clear(gl.COLOR_BUFFER_BIT);
+      const view=camera.view?.slice(0,3) ??
+        [camera.right,camera.down,camera.forward].map(axis=>[...axis,-dot(axis,camera.eye)]);
+      const [fx,fy,cx,cy]=camera.intrinsics;
+      gl.uniform4fv(uniforms["uView[0]"],view.flat());
+      gl.uniform2f(uniforms.uSize,width,height);
+      gl.uniform2f(uniforms.uFocal,fx*width,fy*height);
+      gl.uniform2f(uniforms.uCenter,cx*width,cy*height);
+      gl.uniform1f(uniforms.uMinVariance,.3*resolution**2);
+      const visibleOrder=sortSplatOrder(view[2]);
+      gl.bindBuffer(gl.ARRAY_BUFFER,orderBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER,visibleOrder,gl.DYNAMIC_DRAW);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,visibleOrder.length);
+      if (framebuffer) {
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null);
+        gl.blitFramebuffer(0,0,width,height,0,0,width,height,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER,null);
+      }
+      canvas.dataset.frame=String(shown);
+    }
+    function requestDraw() {
+      if (!redraw) {redraw=true; requestAnimationFrame(draw);}
+    }
+    function updateMode() {
+      el("follow").setAttribute("aria-pressed",String(follows));
+      el("fixed").setAttribute("aria-pressed",String(!follows));
+      el("viewMode").textContent=follows?"跟随原相机":"固定相机";
+    }
+    function showFrame(index) {
+      selected=Math.max(0,Math.min(frames.length-1,index));
+      slider.value=selected;
+      if (!loading && selected!==shown) updateFrame();
+    }
+    async function updateFrame() {
+      loading=true;
+      try {
+        while (shown!==selected) {
+          const at=selected;
+          const time=frames[at].time.toFixed(2)+" 秒";
+          el("stats").textContent="正在载入 "+time+" 的高斯…";
+          const picture=await decode(at);
+          if (at!==selected && shown!==-1) {
+            if (selected===shown) updateStats();
+            continue;
+          }
+          data=picture;
+          shown=at;
+          if(follows) camera=original(at);
+          gl.bindTexture(gl.TEXTURE_2D,texture);
+          gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,textureWidth,picture.texHeight,0,gl.RGBA,gl.FLOAT,picture.values);
+          el("timeValue").value=time;
+          slider.setAttribute("aria-valuetext",time);
+          updateStats();
+          notice.hidden=true;
+          requestDraw();
+        }
+      } catch(error) {
+        pause();
+        notice.textContent="无法显示高斯。"+error.message;
+        notice.hidden=false;
+        console.error(error);
+      } finally {
+        loading=false;
+      }
+    }
+    function updateStats() {
+      el("stats").textContent=`${shown+1} / ${frames.length} 个时刻 · ${groupDigits.format(data.count)} 个高斯`;
+    }
+    function pause() {
+      clearInterval(timer);timer=null;el("play").textContent="播放";
+    }
+    function togglePlayback() {
+      if(timer!==null) return pause();
+      el("play").textContent="暂停";
+      if(selected===frames.length-1) showFrame(0);
+      timer=setInterval(()=>{
+        if(shown!==selected) return;
+        if(selected===frames.length-1) return pause();
+        showFrame(selected+1);
+      },490);
+    }
+    function manual(index) {pause(); showFrame(index);}
+    slider.max=frames.length-1;
+    for(const j of [0,6,12,18,frames.length-1]){
+      const tick=document.createElement("span");
+      tick.textContent=frames[j].time.toFixed(1)+" s";
+      el("ticks").append(tick);
+    }
+    try {
+      startGL();
+      new ResizeObserver(requestDraw).observe(canvas);
+      showFrame(0);
+      slider.addEventListener("input",()=>manual(Number(slider.value)));
+      el("play").onclick=togglePlayback;
+      el("prev").onclick=()=>manual(selected-1);
+      el("next").onclick=()=>manual(selected+1);
+      el("follow").onclick=()=>{follows=true;updateMode();camera=original(Math.max(0,shown));requestDraw();};
+      el("fixed").onclick=()=>{follows=false;updateMode();};
+      el("reset").onclick=()=>{camera=original(Math.max(0,shown));requestDraw();};
+      el("resolution").onclick=()=>{
+        resolution=resolution===1?2:1;
+        el("resolution").setAttribute("aria-pressed",String(resolution===2));
+        requestDraw();
+      };
+      canvas.addEventListener("webglcontextlost",()=>{
+        pause();
+        notice.textContent="浏览器的图形上下文已断开。请刷新页面再试。";
+        notice.hidden=false;
+      });
+      canvas.addEventListener("contextmenu",e=>e.preventDefault());
+      canvas.addEventListener("pointerdown",e=>{
+        if(e.button!==0 && e.button!==2) return;
+        canvas.setPointerCapture(e.pointerId);
+        drag={x:e.clientX,y:e.clientY,pan:e.button===2 || e.shiftKey};
+      });
+      canvas.addEventListener("pointermove",e=>{
+        if(!drag) return;
+        const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+        drag.x=e.clientX; drag.y=e.clientY;
+        if(dx===0 && dy===0) return;
+        follows=false; camera.view=null; updateMode();
+        if(drag.pan) {
+          const gain=camera.distance/Math.max(1,canvas.clientHeight);
+          const shift=add(scale(camera.right,-dx*gain),scale(camera.down,-dy*gain));
+          camera.pivot=add(camera.pivot,shift);
+          camera.eye=add(camera.eye,shift);
+        } else {
+          let forward=rotate(camera.forward,camera.down,-dx*.005);
+          const right=unit(rotate(camera.right,camera.down,-dx*.005));
+          forward=unit(rotate(forward,right,dy*.005));
+          camera.right=right;
+          camera.forward=forward;
+          camera.down=unit(cross(forward,right));
+          camera.eye=subtract(camera.pivot,scale(forward,camera.distance));
+        }
+        requestDraw();
+      });
+      for(const name of ["pointerup","pointercancel","lostpointercapture"]) canvas.addEventListener(name,()=>{drag=null;});
+      canvas.addEventListener("wheel",e=>{
+        e.preventDefault();follows=false;camera.view=null;updateMode();
+        camera.distance=Math.max(.008,Math.min(15,camera.distance*Math.exp(e.deltaY*.0013)));
+        camera.eye=subtract(camera.pivot,scale(camera.forward,camera.distance));
+        requestDraw();
+      },{passive:false});
+      window.addEventListener("keydown",e=>{
+        if(e.code==="Space" && (e.target===document.body || e.target===canvas)) {
+          e.preventDefault();togglePlayback();
+        }
+      });
+    } catch(error) {notice.textContent=error.message; console.error(error);}
+  </script>
+</body>
+</html>
